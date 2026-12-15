@@ -1,0 +1,23 @@
+[env]
+_.file = ".env"
+DOMAIN = "example.com"
+
+[tools]
+helm = "3"
+helmfile = "latest"
+k3d = "latest"
+kubectl = "latest"
+
+[tasks.env-init]
+quiet = true
+description = "Generate .env with random credentials (run once before first deploy)"
+run = '''
+  if [ -f .env ]; then
+    printf '.env already exists, aborting\n' >&2
+    exit 1
+  fi
+  printf 'VALKEY_PASSWORD=%s\n' "$(openssl rand -base64 24)" >> .env
+  printf 'RUSTFS_ACCESS_KEY=%s\n' "$(openssl rand -hex 16)" >> .env
+  printf 'RUSTFS_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" >> .env
+  printf '.env created\n'
+'''

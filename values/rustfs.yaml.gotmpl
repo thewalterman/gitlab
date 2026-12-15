@@ -1,0 +1,39 @@
+tenant:
+  spec:
+    credsSecret:
+      name: rustfs-auth
+    pools:
+      - name: pool-0
+        servers: 1
+        persistence:
+          volumesPerServer: 1
+          volumeClaimTemplate:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 20Gi
+    buckets:
+      - name: git-lfs
+      - name: gitlab-artifacts
+      - name: gitlab-uploads
+      - name: gitlab-packages
+      - name: gitlab-mr-diffs
+      - name: gitlab-terraform-state
+      - name: gitlab-ci-secure-files
+      - name: gitlab-agent-plan-content
+      - name: gitlab-ci-catalog-bundles
+      - name: gitlab-dependency-proxy
+      - name: gitlab-backups
+      - name: tmp
+      - name: registry
+      - name: runner-cache
+      - name: cnpg-backup
+httpRoute:
+  console:
+    enabled: true
+    parentRefs:
+      - name: gitlab-gw
+        namespace: gitlab
+        sectionName: gitlab-web
+    hostnames:
+      - rustfs.{{ requiredEnv "DOMAIN" }}

@@ -1,0 +1,90 @@
+gitlab:
+  gitaly:
+    persistence:
+      size: 10Gi
+  gitlab-shell:
+    minReplicas: 1
+    maxReplicas: 1
+  sidekiq:
+    minReplicas: 1
+    maxReplicas: 1
+    resources:
+      requests:
+        cpu: 200m
+        memory: 1Gi
+  toolbox:
+    backups:
+      objectStorage:
+        config:
+          key: config
+          secret: gitlab-object-storage-s3cmd
+  webservice:
+    hpa:
+      minReplicas: 1
+      maxReplicas: 1
+    resources:
+      requests:
+        cpu: 200m
+        memory: 1Gi
+gitlab-runner:
+  install: true
+  gitlabUrl: http://gitlab-webservice-default.gitlab.svc.cluster.local:8181
+  runners:
+    config: |
+      [[runners]]
+        clone_url = "http://gitlab-webservice-default.gitlab.svc.cluster.local:8181"
+        request_concurrency = 2
+        [runners.kubernetes]
+        image = "alpine:latest"
+global:
+  appConfig:
+    object_store:
+      connection:
+        key: config
+        secret: gitlab-object-storage
+      enabled: true
+      proxy_download: true
+  edition: ce
+  gatewayApi:
+    enabled: true
+    httpToHttpsRedirect: false
+    installEnvoy: false
+    configureCertmanager: false
+    gatewayRef:
+      name: gitlab-gw
+      namespace: gitlab
+  hosts:
+    domain: {{ requiredEnv "DOMAIN" }}
+  ingress:
+    configureCertmanager: false
+    enabled: false
+  kas:
+    enabled: false
+  psql:
+    host: gitlab-rails-db-rw.gitlab.svc.cluster.local
+    password:
+      key: password
+      secret: gitlab-rails-db-app
+  redis:
+    auth:
+      key: default
+      secret: valkey-auth
+    host: valkey.gitlab.svc.cluster.local
+  shell:
+    port: 20022
+certmanager-issuer:
+  install: false
+installCertmanager: false
+nginx-ingress:
+  enabled: false
+prometheus:
+  install: false
+registry:
+  hpa:
+    minReplicas: 1
+    maxReplicas: 1
+  storage:
+    key: config
+    redirect:
+      disable: true
+    secret: gitlab-registry-storage

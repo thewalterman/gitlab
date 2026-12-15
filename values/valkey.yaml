@@ -1,0 +1,11 @@
+auth:
+  enabled: true
+  usersExistingSecret: valkey-auth
+  aclUsers:
+    default:
+      permissions: ~* &* +@all
+persistence:
+  enabled: true
+  size: 2Gi
+extraConfig: |
+  appendonly yes

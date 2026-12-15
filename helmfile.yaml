@@ -1,0 +1,287 @@
+repositories:
+  - name: envoy-gateway
+    url: docker.io/envoyproxy
+    oci: true
+
+  - name: cnpg
+    url: https://cloudnative-pg.github.io/charts
+
+  - name: valkey
+    url: https://valkey.io/valkey-helm
+
+  - name: rustfs
+    url: https://operator.rustfs.com
+
+  - name: jetstack
+    url: https://charts.jetstack.io
+
+  - name: gitlab
+    url: https://charts.gitlab.io
+
+releases:
+  - name: envoy-gateway
+    namespace: envoy-gateway-system
+    chart: envoy-gateway/gateway-helm
+    createNamespace: true
+    wait: true
+    hooks:
+      - events: ["postsync"]
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            set -euo pipefail
+            kubectl create namespace gitlab --dry-run=client -o yaml | kubectl apply -f -
+            kubectl apply -f - <<EOF
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: GatewayClass
+            metadata:
+              name: gitlab-gw
+            spec:
+              controllerName: gateway.envoyproxy.io/gatewayclass-controller
+            ---
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: Gateway
+            metadata:
+              name: gitlab-gw
+              namespace: gitlab
+            spec:
+              gatewayClassName: gitlab-gw
+              listeners:
+                - name: http
+                  port: 80
+                  protocol: HTTP
+                  allowedRoutes:
+                    namespaces:
+                      from: Same
+                - name: gitlab-web
+                  hostname: "*.${DOMAIN:?}"
+                  port: 443
+                  protocol: HTTPS
+                  tls:
+                    mode: Terminate
+                    certificateRefs:
+                      - name: gitlab-wildcard-tls
+                        kind: Secret
+                  allowedRoutes:
+                    namespaces:
+                      from: Same
+                - name: registry-web
+                  hostname: registry.${DOMAIN:?}
+                  port: 443
+                  protocol: HTTPS
+                  tls:
+                    mode: Terminate
+                    certificateRefs:
+                      - name: gitlab-wildcard-tls
+                        kind: Secret
+                  allowedRoutes:
+                    namespaces:
+                      from: Same
+                - name: gitlab-ssh
+                  port: 20022
+                  protocol: TCP
+                  allowedRoutes:
+                    namespaces:
+                      from: Same
+            EOF
+
+  - name: cert-manager
+    namespace: cert-manager
+    chart: jetstack/cert-manager
+    createNamespace: true
+    wait: true
+    values:
+      - ./values/cert-manager.yaml
+    hooks:
+      - events: ["postsync"]
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            set -euo pipefail
+            kubectl wait deploy/cert-manager-webhook -n cert-manager \
+              --for=condition=Available --timeout=120s
+            kubectl apply -f - <<EOF
+            apiVersion: cert-manager.io/v1
+            kind: ClusterIssuer
+            metadata:
+              name: ci-issuer
+            spec:
+              acme:
+                server: https://acme-v02.api.letsencrypt.org/directory
+                email: admin@${DOMAIN:?}
+                privateKeySecretRef:
+                  name: letsencrypt-issuer-key
+                solvers:
+                  - http01:
+                      gatewayHTTPRoute:
+                        parentRefs:
+                          - name: gitlab-gw
+                            namespace: gitlab
+                            kind: Gateway
+                            group: gateway.networking.k8s.io
+            ---
+            apiVersion: cert-manager.io/v1
+            kind: Certificate
+            metadata:
+              name: gitlab-tls
+              namespace: gitlab
+            spec:
+              secretName: gitlab-wildcard-tls
+              issuerRef:
+                name: ci-issuer
+                kind: ClusterIssuer
+              dnsNames:
+                - gitlab.${DOMAIN:?}
+                - registry.${DOMAIN:?}
+                - rustfs.${DOMAIN:?}
+            EOF
+            kubectl wait certificate/gitlab-tls -n gitlab \
+              --for=condition=Ready --timeout=120s
+
+  - name: cnpg
+    namespace: cnpg-system
+    chart: cnpg/cloudnative-pg
+    createNamespace: true
+    wait: true
+
+  - name: plugin-barman-cloud
+    namespace: cnpg-system
+    chart: cnpg/plugin-barman-cloud
+    createNamespace: true
+    wait: true
+    needs:
+      - cnpg-system/cnpg
+      - cert-manager/cert-manager
+
+  - name: valkey
+    namespace: gitlab
+    chart: valkey/valkey
+    createNamespace: true
+    wait: true
+    hooks:
+      - events: ["presync"]
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            set -euo pipefail
+            kubectl create secret generic valkey-auth \
+              --namespace gitlab \
+              --from-literal=default="${VALKEY_PASSWORD:?}" \
+              --dry-run=client -o yaml | kubectl apply -f -
+    values:
+      - ./values/valkey.yaml
+
+  - name: rustfs-operator
+    namespace: rustfs-system
+    chart: rustfs/rustfs-operator
+    createNamespace: true
+    wait: true
+    values:
+      - ./values/rustfs-operator.yaml
+
+  - name: rustfs
+    namespace: gitlab
+    chart: rustfs/rustfs-tenant
+    createNamespace: true
+    wait: true
+    needs:
+      - envoy-gateway-system/envoy-gateway
+      - rustfs-system/rustfs-operator
+    values:
+      - ./values/rustfs.yaml.gotmpl
+    hooks:
+      - events: ["presync"]
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            set -euo pipefail
+            kubectl create secret generic rustfs-auth \
+              --namespace gitlab \
+              --from-literal=accesskey="${RUSTFS_ACCESS_KEY:?}" \
+              --from-literal=secretkey="${RUSTFS_SECRET_KEY:?}" \
+              --dry-run=client -o yaml | kubectl apply -f -
+            kubectl apply -f - <<EOF
+            apiVersion: v1
+            kind: Secret
+            metadata:
+              name: gitlab-object-storage
+              namespace: gitlab
+            stringData:
+              config: |
+                provider: AWS
+                region: us-east-1
+                aws_access_key_id: ${RUSTFS_ACCESS_KEY}
+                aws_secret_access_key: ${RUSTFS_SECRET_KEY}
+                endpoint: http://rustfs-io.gitlab.svc.cluster.local:9000
+                path_style: true
+            ---
+            apiVersion: v1
+            kind: Secret
+            metadata:
+              name: gitlab-registry-storage
+              namespace: gitlab
+            stringData:
+              config: |
+                s3:
+                  accesskey: ${RUSTFS_ACCESS_KEY}
+                  secretkey: ${RUSTFS_SECRET_KEY}
+                  bucket: registry
+                  region: us-east-1
+                  regionendpoint: http://rustfs-io.gitlab.svc.cluster.local:9000
+                  secure: false
+                  v4auth: true
+                  pathstyle: true
+            ---
+            apiVersion: v1
+            kind: Secret
+            metadata:
+              name: gitlab-object-storage-s3cmd
+              namespace: gitlab
+            stringData:
+              config: |
+                [default]
+                access_key = ${RUSTFS_ACCESS_KEY}
+                secret_key = ${RUSTFS_SECRET_KEY}
+                host_base = rustfs-io.gitlab.svc.cluster.local:9000
+                host_bucket = rustfs-io.gitlab.svc.cluster.local:9000
+                bucket_location = us-east-1
+                use_https = False
+            EOF
+
+  - name: cnpg-gitlab
+    namespace: gitlab
+    chart: cnpg/cluster
+    createNamespace: true
+    wait: true
+    needs:
+      - cnpg-system/cnpg
+      - cnpg-system/plugin-barman-cloud
+    hooks:
+      - events: ["presync"]
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            set -euo pipefail
+            kubectl create secret generic cnpg-backup-s3 \
+              --namespace gitlab \
+              --from-literal=ACCESS_KEY_ID="${RUSTFS_ACCESS_KEY:?}" \
+              --from-literal=ACCESS_SECRET_KEY="${RUSTFS_SECRET_KEY:?}" \
+              --dry-run=client -o yaml | kubectl apply -f -
+    values:
+      - ./values/cnpg.yaml
+
+  - name: gitlab
+    namespace: gitlab
+    chart: gitlab/gitlab
+    needs:
+      - cert-manager/cert-manager
+      - gitlab/cnpg-gitlab
+      - gitlab/valkey
+      - gitlab/rustfs
+    values:
+      - ./values/gitlab.yaml.gotmpl

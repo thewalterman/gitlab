@@ -1,0 +1,6 @@
+sts:
+  enabled: false
+console:
+  enabled: false
+dashboard:
+  enabled: false

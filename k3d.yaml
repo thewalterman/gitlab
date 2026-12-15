@@ -1,0 +1,38 @@
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: local
+servers: 1
+volumes:
+  - volume: /tmp/storage:/var/lib/rancher/k3s/storage
+    nodeFilters:
+      - server:*
+ports:
+  - port: 8443:443
+    nodeFilters:
+      - loadbalancer
+  - port: 20022:20022
+    nodeFilters:
+      - loadbalancer
+registries:
+  create:
+    name: docker-io
+    hostPort: "5000"
+    proxy:
+      remoteURL: https://registry-1.docker.io
+    volumes:
+      - /tmp/registry:/var/lib/registry
+  config: |
+    mirrors:
+      "docker.io":
+        endpoint:
+          - http://docker-io:5000
+options:
+  k3s:
+    extraArgs:
+      - arg: --kubelet-arg=feature-gates=KubeletInUserNamespace=true
+        nodeFilters:
+          - server:*
+      - arg: "--disable=traefik"
+        nodeFilters:
+          - server:*
